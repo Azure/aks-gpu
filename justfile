@@ -2,7 +2,7 @@ registry := "docker.io/alexeldeib"
 
 default:
 
-pushallcuda: (pushcuda) (pushcudalts)
+pushallcuda: (pushcuda) (pushcudalts) (pushcudaltsr620)
 
 pushallgrid: (pushgrid) (pushgridv20)
 
@@ -11,6 +11,9 @@ pushcuda: (buildcuda)
 
 pushcudalts: (buildcudalts)
 	docker push {{ registry }}/aks-gpu:$(yq e '.cuda_lts.version' driver_config.yml)-cuda-lts
+
+pushcudaltsr620: (buildcudaltsr620)
+	docker push {{ registry }}/aks-gpu:$(yq e '.cuda_lts_r620.version' driver_config.yml)-cuda-lts-r620
 
 pushgrid: (buildgrid)
 	docker push {{ registry }}/aks-gpu:$(yq e '.grid.version' driver_config.yml)-grid
@@ -43,3 +46,6 @@ buildcuda:
 
 buildcudalts:
 	docker build --build-arg DRIVER_KIND=cuda --build-arg DRIVER_VERSION=$(yq e '.cuda_lts.version' driver_config.yml) -f Dockerfile -t {{ registry }}/aks-gpu:$(yq e '.cuda_lts.version' driver_config.yml)-cuda-lts .
+
+buildcudaltsr620:
+	docker build --build-arg DRIVER_KIND=cuda --build-arg DRIVER_VERSION=$(yq e '.cuda_lts_r620.version' driver_config.yml) -f Dockerfile -t {{ registry }}/aks-gpu:$(yq e '.cuda_lts_r620.version' driver_config.yml)-cuda-lts-r620 .

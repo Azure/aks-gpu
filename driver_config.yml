@@ -6,6 +6,13 @@ cuda_lts:
   # NVIDIA R580 Long Term Support Branch (LTSB), supported through Aug 2028.
   version: "580.159.04"
 
+cuda_lts_r620:
+  # NVIDIA R620 Long Term Support Branch (LTSB), supported through Sep 2029 (CUDA 13).
+  # Required for Vera Rubin (VR NVL72, Standard_ND168isr_VR_NVL72_v7): R580 predates
+  # Rubin and cannot drive these GPUs. Kept as a separate flavor so Grace-Blackwell stays
+  # on the R580 cuda_lts image above while VR gets R620 -- the same pattern as grid/grid_v20.
+  version: "620.70.10"
+
 grid:
   # vGPU 19.6 LTS for NVadsA10_v5; keep the R580 branch separate from GRID v20.
   version: "580.178.04"
