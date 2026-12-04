@@ -11,6 +11,8 @@ cuda_lts_r620:
   # Required for Vera Rubin (VR NVL72, Standard_ND168isr_VR_NVL72_v7): R580 predates
   # Rubin and cannot drive these GPUs. Kept as a separate flavor so Grace-Blackwell stays
   # on the R580 cuda_lts image above while VR gets R620 -- the same pattern as grid/grid_v20.
+  # arm64-only: built in the cuda-arm64 CI job (VR is arm64). The multi-arch cuda job is not
+  # used for R620 because NVIDIA has not published an x86_64 fabric-manager redist for it.
   version: "620.70.10"
 
 grid:

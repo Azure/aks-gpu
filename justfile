@@ -2,7 +2,9 @@ registry := "docker.io/alexeldeib"
 
 default:
 
-pushallcuda: (pushcuda) (pushcudalts) (pushcudaltsr620)
+# pushcudaltsr620 is arm64-only (Vera Rubin); run it on an arm64 host (x86 FM is not
+# published for R620, so an amd64 build fails). Not part of the amd64-capable pushallcuda.
+pushallcuda: (pushcuda) (pushcudalts)
 
 pushallgrid: (pushgrid) (pushgridv20)
 

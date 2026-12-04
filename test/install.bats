@@ -330,7 +330,7 @@ EOF
     [ "$status" -eq 0 ]
     run cat "${TEST_TMP}/imex-calls"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"dpkg -i --force-depends /opt/gpu/nvidia-imex_"*"_arm64.deb"* ]]
+    [[ "$output" == *"dpkg -i --force-depends /opt/gpu/*imex*_arm64.deb"* ]]
     # node-wide IMEX service is disabled+stopped; DRA runs it per ComputeDomain
     [[ "$output" == *"systemctl disable --now nvidia-imex.service"* ]]
 }
