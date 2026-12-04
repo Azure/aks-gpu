@@ -74,9 +74,11 @@ install_imex () {
     if [[ -n "${legacy}" ]]; then
         debs+=("${legacy}")
     else
-        local meta direct_ver direct lib
+        local meta direct_ver direct="" lib
         meta="$(printf '%s\n' "${packages}" | awk -v p="nvidia-imex_${branch}-" '$1=="Filename:" && index($2,p) && !f{print $2; f=1}')"
-        # pin the exact nvidia-imex-direct version the branch metapackage requires (Depends: ... (= X))
+        # pin the exact nvidia-imex-direct version the branch metapackage requires (Depends: ... (= X)).
+        # Keep only the first match via an in-awk flag (still reads to EOF -- no `| head` that would
+        # SIGPIPE awk under `set -o pipefail`).
         direct_ver="$(printf '%s\n' "${packages}" | awk -v b="nvidia-imex_${branch}-" '
             BEGIN{RS="";FS="\n"}
             { ok=0; v=""
@@ -84,11 +86,21 @@ install_imex () {
                 if($i ~ /^Filename:/ && index($i,b)) ok=1
                 if($i ~ /^Depends:/ && match($i,/nvidia-imex-direct \(= [^)]+\)/)){ v=substr($i,RSTART,RLENGTH); sub(/.*= /,"",v); sub(/\).*/,"",v) }
               }
-              if(ok && v){print v} }' | head -n1)"
-        direct="$(printf '%s\n' "${packages}" | awk -v p="nvidia-imex-direct_${direct_ver}" '$1=="Filename:" && index($2,p) && !f{print $2; f=1}')"
+              if(ok && v && !done){print v; done=1} }')"
+        # Resolve nvidia-imex-direct ONLY against the pinned version -- never an unversioned
+        # prefix, which would grab an arbitrary daemon build and silently defeat the pinning.
+        if [[ -n "${direct_ver}" ]]; then
+            # direct_ver already carries the deb revision (e.g. 2.0.0.rel49-1); the filename is
+            # nvidia-imex-direct_<version>_<arch>.deb, so anchor on the trailing '_' after it.
+            direct="$(printf '%s\n' "${packages}" | awk -v p="nvidia-imex-direct_${direct_ver}_" '$1=="Filename:" && index($2,p) && !f{print $2; f=1}')"
+        fi
         lib="$(printf '%s\n' "${packages}" | awk -v p="libnvidia-imex1_${DRIVER_VERSION}-" '$1=="Filename:" && index($2,p) && !f{print $2; f=1}')"
-        local x
-        for x in "${meta}" "${direct}" "${lib}"; do [[ -n "${x}" ]] && debs+=("${x}"); done
+        # R620+ needs all three debs; baking a partial set yields a non-functional IMEX on the node.
+        if [[ -z "${meta}" || -z "${direct}" || -z "${lib}" ]]; then
+            echo "incomplete nvidia-imex set for ${DRIVER_VERSION} in ${repo} (meta='${meta}' direct_ver='${direct_ver}' direct='${direct}' lib='${lib}')"
+            exit 1
+        fi
+        debs+=("${meta}" "${direct}" "${lib}")
     fi
 
     if [[ ${#debs[@]} -eq 0 ]]; then
