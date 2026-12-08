@@ -75,6 +75,32 @@ _stub_dispatch() {
     purge_gpu_cache() { :; }
 }
 
+# Stub host runtime setup and redirect the driver-root link into the test directory.
+_stub_runtime() {
+    readlink() { command readlink "${TEST_TMP}/driver-root"; }
+    ln() {
+        # Require GNU ln's no-target-directory mode and no force replacement.
+        [ "$*" = "-sT / /driver-root" ] || return 1
+        echo "driver-root" >> "${TEST_TMP}/runtime-order"
+        command ln -s / "${TEST_TMP}/driver-root"
+    }
+    install_nvidia_container_toolkit() { echo "install-toolkit" >> "${TEST_TMP}/runtime-order"; }
+    mkdir() { :; }
+    cp() {
+        case "$1" in
+            */10-nvidia-runtime.toml) echo "containerd-config" >> "${TEST_TMP}/runtime-order" ;;
+            */71-nvidia-char-dev.rules) echo "udev-rule" >> "${TEST_TMP}/runtime-order" ;;
+        esac
+    }
+    systemctl() { echo "systemctl $*" >> "${TEST_TMP}/runtime-order"; }
+    export AKSGPU_NVIDIA_CTK_BIN="${TEST_TMP}/bin/nvidia-ctk"
+    cat > "${AKSGPU_NVIDIA_CTK_BIN}" <<EOF
+#!/usr/bin/env bash
+echo "nvidia-ctk" >> "${TEST_TMP}/runtime-order"
+EOF
+    chmod +x "${AKSGPU_NVIDIA_CTK_BIN}"
+}
+
 # --- marker: write -------------------------------------------------------
 
 @test "write_dkms_marker records kernel/version/kind/arch" {
@@ -237,39 +263,57 @@ _stub_dispatch() {
 }
 
 @test "configure_nvidia_container_runtime installs the toolkit before the final CDI refresh" {
-    install_nvidia_container_toolkit() { echo "install-toolkit" >> "${TEST_TMP}/runtime-order"; }
-    mkdir() { :; }
-    cp() {
-        case "$1" in
-            */10-nvidia-runtime.toml) echo "containerd-config" >> "${TEST_TMP}/runtime-order" ;;
-            */71-nvidia-char-dev.rules) echo "udev-rule" >> "${TEST_TMP}/runtime-order" ;;
-        esac
-    }
-    dirname() { command dirname "$@"; }
-    systemctl() { echo "systemctl $*" >> "${TEST_TMP}/runtime-order"; }
-    export AKSGPU_NVIDIA_CTK_BIN="${TEST_TMP}/bin/nvidia-ctk"
-    cat > "${AKSGPU_NVIDIA_CTK_BIN}" <<EOF
-#!/usr/bin/env bash
-echo "nvidia-ctk" >> "${TEST_TMP}/runtime-order"
-EOF
-    chmod +x "${AKSGPU_NVIDIA_CTK_BIN}"
+    _stub_runtime
 
     run configure_nvidia_container_runtime
 
     [ "$status" -eq 0 ]
+    [ "$(command readlink "${TEST_TMP}/driver-root")" = / ]
     run cat "${TEST_TMP}/runtime-order"
     [ "$status" -eq 0 ]
-    [ "$output" = $'install-toolkit\ncontainerd-config\nudev-rule\nnvidia-ctk\nsystemctl reset-failed nvidia-cdi-refresh.service nvidia-cdi-refresh.path\nsystemctl restart nvidia-cdi-refresh.service' ]
+    [ "$output" = $'driver-root\ninstall-toolkit\ncontainerd-config\nudev-rule\nnvidia-ctk\nsystemctl reset-failed nvidia-cdi-refresh.service nvidia-cdi-refresh.path\nsystemctl restart nvidia-cdi-refresh.service' ]
+}
+
+@test "configure_nvidia_container_runtime can run again with the host driver-root link" {
+    _stub_runtime
+
+    run configure_nvidia_container_runtime
+    [ "$status" -eq 0 ]
+    run configure_nvidia_container_runtime
+    [ "$status" -eq 0 ]
+
+    [ "$(command readlink "${TEST_TMP}/driver-root")" = / ]
+    run grep -c '^driver-root$' "${TEST_TMP}/runtime-order"
+    [ "$output" = 1 ]
+    run grep -c '^install-toolkit$' "${TEST_TMP}/runtime-order"
+    [ "$output" = 2 ]
+}
+
+@test "configure_nvidia_container_runtime stops if the driver-root link cannot be created" {
+    _stub_runtime
+    ln() { return 1; }
+
+    run configure_nvidia_container_runtime
+
+    [ "$status" -eq 1 ]
+    [ ! -f "${TEST_TMP}/runtime-order" ]
+}
+
+@test "configure_nvidia_container_runtime does not replace a conflicting driver-root link" {
+    _stub_runtime
+    command ln -s "${TEST_TMP}/missing-driver" "${TEST_TMP}/driver-root"
+
+    run configure_nvidia_container_runtime
+
+    [ "$status" -ne 0 ]
+    [ "$(command readlink "${TEST_TMP}/driver-root")" = "${TEST_TMP}/missing-driver" ]
+    run cat "${TEST_TMP}/runtime-order"
+    [ "$output" = driver-root ]
 }
 
 @test "configure_nvidia_container_runtime propagates a failed final CDI refresh" {
-    install_nvidia_container_toolkit() { :; }
-    mkdir() { :; }
-    cp() { :; }
-    dirname() { command dirname "$@"; }
+    _stub_runtime
     systemctl() { return 1; }
-    export AKSGPU_NVIDIA_CTK_BIN="${TEST_TMP}/bin/nvidia-ctk"
-    _stub_bin nvidia-ctk 0
 
     run configure_nvidia_container_runtime
 
@@ -315,15 +359,10 @@ EOF
 }
 
 @test "configure_nvidia_container_runtime installs nvidia-imex on arm64 (aarch64) and leaves the service off" {
+    _stub_runtime
     DRIVER_KIND="cuda"; ARCH="aarch64"
-    install_nvidia_container_toolkit() { :; }
-    mkdir() { :; }
-    cp() { :; }
-    dirname() { command dirname "$@"; }
     dpkg() { echo "dpkg $*" >> "${TEST_TMP}/imex-calls"; }
     systemctl() { echo "systemctl $*" >> "${TEST_TMP}/imex-calls"; }
-    export AKSGPU_NVIDIA_CTK_BIN="${TEST_TMP}/bin/nvidia-ctk"
-    _stub_bin nvidia-ctk 0
 
     run configure_nvidia_container_runtime
 
@@ -336,15 +375,10 @@ EOF
 }
 
 @test "configure_nvidia_container_runtime does not install nvidia-imex on x86_64" {
+    _stub_runtime
     DRIVER_KIND="cuda"; ARCH="x86_64"
-    install_nvidia_container_toolkit() { :; }
-    mkdir() { :; }
-    cp() { :; }
-    dirname() { command dirname "$@"; }
     dpkg() { echo "dpkg $*" >> "${TEST_TMP}/imex-calls"; }
     systemctl() { echo "systemctl $*" >> "${TEST_TMP}/imex-calls"; }
-    export AKSGPU_NVIDIA_CTK_BIN="${TEST_TMP}/bin/nvidia-ctk"
-    _stub_bin nvidia-ctk 0
 
     run configure_nvidia_container_runtime
 

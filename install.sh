@@ -177,6 +177,12 @@ initialize_nvidia_driver() {
 configure_nvidia_container_runtime() {
     local nvidia_ctk_bin="${AKSGPU_NVIDIA_CTK_BIN:-/usr/bin/nvidia-ctk}"
 
+    # The device plugin defaults to /driver-root for CDI discovery, but aks-gpu installs
+    # the driver on the host. Keep an existing correct link; do not replace other paths.
+    if [[ "$(readlink /driver-root 2>/dev/null)" != "/" ]]; then
+        ln -sT / /driver-root || return
+    fi
+
     install_nvidia_container_toolkit
 
     # install nvidia-imex on arm64 (Grace-Blackwell): the cross-node NVLink (MNNVL)
