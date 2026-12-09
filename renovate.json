@@ -46,10 +46,7 @@
     },
     {
       "matchDepNames": ["nvidia-cuda-lts-driver"],
-      "allowedVersions": "/^580\\./"
-    },
-    {
-      "matchDepNames": ["nvidia-cuda-driver", "nvidia-cuda-lts-driver"],
+      "allowedVersions": "/^580\\./",
       "prConcurrentLimit": 0
     }
   ]
