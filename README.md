@@ -5,6 +5,17 @@ Kubernetes Nvidia GPU integration. Run it as a privileged container in the host 
 It will enter the host mount namespace and install the nvidia drivers, container runtime, 
 and associated libraries on the host, validating their functionality
 
+## CUDA driver branches
+
+`driver_config.yml` defines the CUDA flavors each built into their own image: `cuda` (latest
+production branch), `cuda_lts` (R580 LTSB) and `cuda_lts_r620` (R620 LTSB, **arm64-only**).
+`cuda_lts_r620` exists for **Vera Rubin** (`Standard_ND168isr_VR_NVL72_v7`): R580 predates Rubin
+and cannot drive those GPUs. It is kept as a separate flavor so Grace-Blackwell stays on the R580
+`aks-gpu-cuda-lts[-arm64]` image while VR uses `aks-gpu-cuda-lts-r620-arm64` — the same pattern as
+`grid`/`grid_v20`. It is built only in the `cuda-arm64` CI jobs (NVIDIA publishes no x86_64
+fabric-manager redist for R620). **Follow-up:** AgentBaker must point VR SKUs at the
+`aks-gpu-cuda-lts-r620-arm64` image (this repo only publishes it).
+
 ## GRID driver branches
 
 The GRID images intentionally track different branches from the

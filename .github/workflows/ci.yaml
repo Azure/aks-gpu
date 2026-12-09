@@ -93,6 +93,8 @@ jobs:
             image_repo: aks-gpu-cuda-arm64
           - config_key: cuda_lts
             image_repo: aks-gpu-cuda-lts-arm64
+          - config_key: cuda_lts_r620
+            image_repo: aks-gpu-cuda-lts-r620-arm64
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -292,7 +294,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Shellcheck prebake scripts
-        run: shellcheck -S warning install.sh entrypoint.sh
+        run: shellcheck -S warning install.sh entrypoint.sh download.sh
       - name: Install bats
         run: |
           sudo apt-get update
