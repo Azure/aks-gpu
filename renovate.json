@@ -43,6 +43,14 @@
     {
       "matchDepNames": ["NVIDIA/nvidia-container-toolkit"],
       "automerge": true
+    },
+    {
+      "matchDepNames": ["nvidia-cuda-lts-driver"],
+      "allowedVersions": "/^580\\./"
+    },
+    {
+      "matchDepNames": ["nvidia-cuda-driver", "nvidia-cuda-lts-driver"],
+      "prConcurrentLimit": 0
     }
   ]
 }

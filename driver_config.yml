@@ -4,7 +4,8 @@ cuda:
 
 cuda_lts:
   # NVIDIA R580 Long Term Support Branch (LTSB), supported through Aug 2028.
-  version: "580.159.04"
+  # renovate: datasource=custom.nvidia-driver depName=nvidia-cuda-lts-driver versioning=loose
+  version: "580.196.11"
 
 grid:
   # vGPU 19.6 LTS for NVadsA10_v5; keep the R580 branch separate from GRID v20.
