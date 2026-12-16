@@ -1,0 +1,13 @@
+# Resource names only. An ADO owner must fill these in and authorize this pipeline.
+# The PR identity must not have registry write, main-branch write, or policy-bypass access.
+variables:
+  - name: dalecPrPool
+    value: SET_APPROVED_DALEC_PR_LINUX_POOL
+  - name: dalecPrImage
+    value: SET_APPROVED_DALEC_PR_LINUX_IMAGE
+  - name: dalecPrScanPool
+    value: SET_APPROVED_DALEC_PR_WINDOWS_SCAN_POOL
+  - name: dalecPrScanImage
+    value: SET_APPROVED_DALEC_PR_WINDOWS_SCAN_IMAGE
+  - name: dalecPrServiceConnection
+    value: SET_APPROVED_DALEC_PR_WORKLOAD_IDENTITY_CONNECTION

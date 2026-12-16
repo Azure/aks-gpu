@@ -1,0 +1,131 @@
+# Register this YAML with Azure/aks-gpu as the GitHub source repository.
+# This is NOT a GitHub repository-resource trigger in an ADO-hosted pipeline.
+# Dry-run only until onboarding, agent resources and protected credentials are ready.
+name: aks-gpu-dalec-pr-$(Date:yyyyMMdd)$(Rev:.r)
+
+trigger:
+  batch: false
+  branches:
+    include: [main]
+pr: none
+
+parameters:
+  - name: createPullRequest
+    displayName: Create an ADO release-spec PR (protected main only)
+    type: boolean
+    default: false
+  - name: profiles
+    displayName: Driver profiles (all includes the blocked AMD preview)
+    type: string
+    default: all
+    values: [all, nvidia, cuda, cuda_lts, grid, grid_v20, amd]
+
+variables:
+  - template: dalec-pr-settings.yml
+
+resources:
+  repositories:
+    - repository: 1esPipelines
+      type: git
+      name: 1ESPipelineTemplates/1ESPipelineTemplates
+      ref: refs/tags/release
+    - repository: managedDalec
+      type: git
+      name: CloudNativeCompute/aks-managed-dalec
+      ref: refs/heads/main
+
+extends:
+  template: v1/1ES.Unofficial.PipelineTemplate.yml@1esPipelines
+  parameters:
+    pool:
+      name: ${{ variables.dalecPrPool }}
+      image: ${{ variables.dalecPrImage }}
+      os: linux
+    sdl:
+      sourceAnalysisPool:
+        name: ${{ variables.dalecPrScanPool }}
+        image: ${{ variables.dalecPrScanImage }}
+        os: windows
+    stages:
+      - stage: Plan
+        displayName: Test and render a credential-free release plan
+        jobs:
+          - job: PlanSpecs
+            steps:
+              - checkout: self
+                path: s/aks-gpu
+                fetchDepth: 0
+                persistCredentials: false
+              - checkout: managedDalec
+                path: s/managed-dalec
+                persistCredentials: false
+              - bash: |
+                  set -euo pipefail
+                  python3 -m unittest discover -s .pipelines -p test_dalec_pr.py
+                  python3 .pipelines/dalec_pr.py \
+                    --source-repo "$SOURCE_REPO" --source-commit "$SOURCE_COMMIT" \
+                    --dalec-repo "$DALEC_REPO" --profiles "$PROFILES" \
+                    --output-dir "$PLAN_DIRECTORY" --offline
+                displayName: Test generator and preview committed inputs
+                workingDirectory: $(Pipeline.Workspace)/s/aks-gpu
+                env:
+                  PYTHONDONTWRITEBYTECODE: '1'
+                  SOURCE_REPO: $(Pipeline.Workspace)/s/aks-gpu
+                  SOURCE_COMMIT: $(Build.SourceVersion)
+                  DALEC_REPO: $(Pipeline.Workspace)/s/managed-dalec
+                  PROFILES: ${{ parameters.profiles }}
+                  PLAN_DIRECTORY: $(Build.ArtifactStagingDirectory)/dalec-preview-$(System.JobAttempt)
+              - task: 1ES.PublishPipelineArtifact@1
+                inputs:
+                  artifactName: dalec-preview
+                  targetPath: $(Build.ArtifactStagingDirectory)/dalec-preview-$(System.JobAttempt)
+
+      - ${{ if parameters.createPullRequest }}:
+          - stage: OpenReleasePR
+            displayName: Recheck live state and open a release-spec PR
+            dependsOn: Plan
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), in(variables['Build.Reason'], 'IndividualCI', 'Manual'))
+            # The owner MUST install an Exclusive lock check on the service connection.
+            # This setting alone does not create the check or enforce branch security.
+            lockBehavior: sequential
+            jobs:
+              - job: OpenSpecs
+                steps:
+                  - checkout: self
+                    path: s/aks-gpu
+                    fetchDepth: 0
+                    persistCredentials: false
+                  - checkout: managedDalec
+                    path: s/managed-dalec
+                    persistCredentials: false
+                  - task: AzureCLI@2
+                    displayName: Open reviewed specs through the approved ADO identity
+                    inputs:
+                      azureSubscription: ${{ variables.dalecPrServiceConnection }}
+                      scriptType: bash
+                      scriptLocation: inlineScript
+                      inlineScript: |
+                        set -euo pipefail
+                        set +x
+                        # The token is kept in this process; do not echo it or persist it.
+                        ADO_BEARER_TOKEN=$(az account get-access-token \
+                          --resource 499b84ac-1321-427f-aa17-267ca6975798 \
+                          --query accessToken --output tsv)
+                        export ADO_BEARER_TOKEN
+                        python3 "$SOURCE_REPO/.pipelines/dalec_pr.py" \
+                          --source-repo "$SOURCE_REPO" --source-commit "$SOURCE_COMMIT" \
+                          --dalec-repo "$DALEC_REPO" --profiles "$PROFILES" \
+                          --output-dir "$PLAN_DIRECTORY" --publish
+                        unset ADO_BEARER_TOKEN
+                    env:
+                      PYTHONDONTWRITEBYTECODE: '1'
+                      SOURCE_REPO: $(Pipeline.Workspace)/s/aks-gpu
+                      SOURCE_COMMIT: $(Build.SourceVersion)
+                      DALEC_REPO: $(Pipeline.Workspace)/s/managed-dalec
+                      PROFILES: ${{ parameters.profiles }}
+                      PLAN_DIRECTORY: $(Build.ArtifactStagingDirectory)/dalec-request-$(System.JobAttempt)
+                      DALEC_PR_LOCK_HELD: 'true'
+                  - task: 1ES.PublishPipelineArtifact@1
+                    inputs:
+                      artifactName: dalec-request
+                      targetPath: $(Build.ArtifactStagingDirectory)/dalec-request-$(System.JobAttempt)
