@@ -1,9 +1,12 @@
-"""Create Dalec source tags for driver versions changed by a main-branch push.
+"""Create four immutable Dalec source tags for every main-branch push.
 
 Run only in the push workflow, with its exact commit checked out. Branch rules
 provide PR approval; this script does not approve releases or publish images.
-Version-only tags match ADO onboarding PR 18281304. Dalec owns image revisions.
-An unchanged version needs an approved Dalec revision, not a moved source tag.
+Tags include the driver's version, main's first-parent commit count and the
+full source SHA. The count orders source commits; it is NOT the image revision.
+The Dalec consumer must accept this format and select the newest main tag per
+driver version. That companion change is pending, not yet in ADO PR 18281304.
+VERSION remains the driver version; Dalec owns numeric image REVISION.
 """
 
 import base64
@@ -27,31 +30,28 @@ PROFILES = {
 }
 
 
-def changed_tags(before_yaml, after_yaml):
-    """Return tag names for changed NVIDIA versions; reject invalid configs.
+def source_tags(config_yaml, commit, main_sequence):
+    """Return all four profile tags for a main commit, even with no version bump.
 
-    Both inputs are driver_config.yml text from committed source. AMD and
-    non-version fields do not affect the result. Leading zeroes are preserved.
+    config_yaml is committed driver_config.yml text; commit is its full SHA.
+    main_sequence is its positive first-parent commit count, not a workflow run
+    number or image revision. Reject invalid inputs; preserve version spelling.
     """
-    versions = []
-    for label, source in (("before", before_yaml), ("after", after_yaml)):
-        config = YAML(typ="safe").load(source)
-        if not isinstance(config, dict):
-            raise ValueError(f"{label}: driver config must be a mapping")
-        current = {}
-        for key, (_, pattern) in PROFILES.items():
-            profile = config.get(key)
-            version = profile.get("version") if isinstance(profile, dict) else None
-            if not isinstance(version, str) or not re.fullmatch(pattern, version):
-                raise ValueError(f"{label}: invalid {key}.version (expected {pattern})")
-            current[key] = version
-        versions.append(current)
-    before, after = versions
-    return [
-        f"{prefix}/v{after[key]}"
-        for key, (prefix, _) in PROFILES.items()
-        if before[key] != after[key]
-    ]
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit) or commit == "0" * 40:
+        raise ValueError("Source commit must be a full nonzero Git SHA")
+    if type(main_sequence) is not int or not 0 < main_sequence < 2**63:
+        raise ValueError("Main sequence must be a positive 63-bit commit count")
+    config = YAML(typ="safe").load(config_yaml)
+    if not isinstance(config, dict):
+        raise ValueError("Driver config must be a mapping")
+    tags = []
+    for key, (prefix, pattern) in PROFILES.items():
+        profile = config.get(key)
+        version = profile.get("version") if isinstance(profile, dict) else None
+        if not isinstance(version, str) or not re.fullmatch(pattern, version):
+            raise ValueError(f"Invalid {key}.version (expected {pattern})")
+        tags.append(f"{prefix}/v{version}-main.{main_sequence}.g{commit}")
+    return tags
 
 
 def push_commits(event, environ):
@@ -89,7 +89,7 @@ def publish_tags(tags, commit, token):
     The token is passed to Git through its environment, never its arguments.
     """
     if not tags:
-        print("No NVIDIA driver version changed; no source tags needed.")
+        print("No source tags to publish.")
         return
     if not token:
         raise ValueError("GITHUB_TOKEN is required to publish source tags")
@@ -159,14 +159,17 @@ def main():
         ["git", "merge-base", "--is-ancestor", before, after],
         check=True, capture_output=True, text=True,
     )
-    configs = [
-        subprocess.run(
-            ["git", "show", f"{commit}:driver_config.yml"],
-            check=True, capture_output=True, text=True,
-        ).stdout
-        for commit in (before, after)
-    ]
-    publish_tags(changed_tags(*configs), after, os.environ.get("GITHUB_TOKEN"))
+    # This remains stable on reruns and ordered even if workflow runs finish
+    # out of order. Merged side-branch commits do not inflate the sequence.
+    sequence = int(subprocess.run(
+        ["git", "rev-list", "--first-parent", "--count", after],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip())
+    config = subprocess.run(
+        ["git", "show", f"{after}:driver_config.yml"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    publish_tags(source_tags(config, after, sequence), after, os.environ.get("GITHUB_TOKEN"))
 
 
 if __name__ == "__main__":

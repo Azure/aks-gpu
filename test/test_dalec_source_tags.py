@@ -42,24 +42,24 @@ class TagPlanTests(unittest.TestCase):
     """Check the mapping shared with the four Dalec onboarding components."""
 
     def test_profile_tag_names_preserve_zeroes(self):
-        """Each changed profile produces only its own version tag."""
-        cases = [
-            ("595.71.05", "595.71.06", "cuda/v595.71.06"),
-            ("580.196.11", "580.196.12", "cuda-lts/v580.196.12"),
-            ("580.178.04", "580.178.05", "grid/v580.178.05"),
-            ("595.91.07", "595.91.08", "grid-v20/v595.91.08"),
-        ]
-        for old, new, tag in cases:
-            with self.subTest(tag=tag):
-                self.assertEqual(tagger.changed_tags(CONFIG, CONFIG.replace(old, new)), [tag])
+        """Each main commit gets all four profiles with exact driver versions."""
+        self.assertEqual(tagger.source_tags(CONFIG, AFTER, 167), [
+            f"{base}-main.167.g{AFTER}" for base in (
+                "cuda/v595.71.05", "cuda-lts/v580.196.11",
+                "grid/v580.178.04", "grid-v20/v595.91.07",
+            )
+        ])
 
     def test_multiple_versions(self):
-        """One push can release more than one profile."""
+        """Updated versions come from the new config; all profiles get tags."""
         after = CONFIG.replace("580.196.11", "580.196.12").replace("580.178.04", "580.178.05")
-        self.assertEqual(tagger.changed_tags(CONFIG, after), ["cuda-lts/v580.196.12", "grid/v580.178.05"])
+        tags = tagger.source_tags(after, AFTER, 167)
+        self.assertEqual(len(tags), 4)
+        self.assertIn(f"cuda-lts/v580.196.12-main.167.g{AFTER}", tags)
+        self.assertIn(f"grid/v580.178.05-main.167.g{AFTER}", tags)
 
     def test_no_version_change(self):
-        """Comments, URLs, AMD and unchanged source do not produce tags."""
+        """Code-only, comment, URL and AMD-only pushes still tag every profile."""
         for after in (
             CONFIG,
             CONFIG + "# comment\n",
@@ -67,10 +67,28 @@ class TagPlanTests(unittest.TestCase):
             CONFIG.replace("31.70", "32.00"),
         ):
             with self.subTest(after=after):
-                self.assertEqual(tagger.changed_tags(CONFIG, after), [])
+                tags = tagger.source_tags(after, AFTER, 168)
+                self.assertEqual(len(tags), 4)
+                self.assertTrue(all(tag.endswith(f"-main.168.g{AFTER}") for tag in tags))
+
+    def test_same_version_at_new_commit_gets_new_tags(self):
+        """Main commit identity, not a version change, determines new tags."""
+        old = tagger.source_tags(CONFIG, BEFORE, 167)
+        new = tagger.source_tags(CONFIG, AFTER, 168)
+        self.assertTrue(set(old).isdisjoint(new))
+        self.assertEqual(new, tagger.source_tags(CONFIG, AFTER, 168))
+
+    def test_invalid_source_identity(self):
+        """Reject ambiguous ordering and invalid commit IDs before publishing."""
+        for sha in (None, "", "a" * 7, "0" * 40, "A" * 40):
+            with self.subTest(sha=sha), self.assertRaises(ValueError):
+                tagger.source_tags(CONFIG, sha, 167)
+        for sequence in (None, 0, -1, "167", True, 1.5, 2**63):
+            with self.subTest(sequence=sequence), self.assertRaises(ValueError):
+                tagger.source_tags(CONFIG, AFTER, sequence)
 
     def test_invalid_configs(self):
-        """Both revisions must contain valid string versions for all profiles."""
+        """The committed config must contain valid strings for all profiles."""
         invalid = [
             "", "[]", "[", CONFIG.replace("cuda_lts:", "missing:"),
             CONFIG.replace('"580.196.11"', '"581.196.11"'),
@@ -82,10 +100,9 @@ class TagPlanTests(unittest.TestCase):
             CONFIG + 'cuda:\n  version: "595.71.06"\n',
         ]
         for bad in invalid:
-            for before, after in ((bad, CONFIG), (CONFIG, bad)):
-                with self.subTest(bad=bad):
-                    with self.assertRaises((ValueError, YAMLError)):
-                        tagger.changed_tags(before, after)
+            with self.subTest(bad=bad):
+                with self.assertRaises((ValueError, YAMLError)):
+                    tagger.source_tags(bad, AFTER, 167)
 
 
 class PushContextTests(unittest.TestCase):
@@ -129,10 +146,9 @@ class PushContextTests(unittest.TestCase):
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                     tagger.push_commits({**self.event, key: value}, self.environ)
 
-    def test_main_uses_committed_configs(self):
-        """Read both event SHAs and pass the exact after SHA to the publisher."""
-        after_config = CONFIG.replace("580.196.11", "580.196.12")
-        outputs = [AFTER + "\n", "", CONFIG, after_config]
+    def test_main_uses_exact_commit_and_first_parent_count(self):
+        """Tag all profiles from the push's after commit, without a config diff."""
+        outputs = [AFTER + "\n", "", "167\n", CONFIG]
         with (
             patch.dict(os.environ, self.environ),
             patch.object(Path, "read_text", return_value=json.dumps(self.event)),
@@ -145,10 +161,10 @@ class PushContextTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in run.call_args_list], [
             ["git", "rev-parse", "HEAD"],
             ["git", "merge-base", "--is-ancestor", BEFORE, AFTER],
-            ["git", "show", f"{BEFORE}:driver_config.yml"],
+            ["git", "rev-list", "--first-parent", "--count", AFTER],
             ["git", "show", f"{AFTER}:driver_config.yml"],
         ])
-        publish.assert_called_once_with(["cuda-lts/v580.196.12"], AFTER, "test-token")
+        publish.assert_called_once_with(tagger.source_tags(CONFIG, AFTER, 167), AFTER, "test-token")
 
     def test_wrong_checkout_or_missing_history_never_publishes(self):
         """Stop before writing if checkout or ancestry validation fails."""
@@ -193,7 +209,7 @@ class PublicationTests(unittest.TestCase):
         self.git("commit", "--quiet", "--allow-empty", "-m", "after")
         self.after = self.git("rev-parse", "HEAD")
         self.git("push", "--quiet", str(self.remote), "HEAD:refs/heads/main")
-        self.tags = ["cuda/v595.71.06", "cuda-lts/v580.196.12"]
+        self.tags = tagger.source_tags(CONFIG, self.after, 2)
         self.race = None
         self.lose_push_response = False
         self.calls = []
@@ -226,7 +242,7 @@ class PublicationTests(unittest.TestCase):
         return result
 
     def test_atomic_publication_and_rerun(self):
-        """Create both tags, then rerun without another write."""
+        """Create all four tags, then rerun without another write."""
         tagger.publish_tags(self.tags, self.after, "test-token")
         tagger.publish_tags(self.tags, self.after, "test-token")
         pushes = [args for args, _ in self.calls if args[:2] == ["git", "push"]]
@@ -249,6 +265,21 @@ class PublicationTests(unittest.TestCase):
         self.git("push", "--quiet", str(self.remote), f"refs/tags/{tag}")
         tagger.publish_tags([tag], self.after, "test-token")
         self.assertFalse(any(args[:2] == ["git", "push"] for args, _ in self.calls))
+
+    def test_same_version_pushes_keep_both_commits_when_runs_finish_out_of_order(self):
+        """Later and earlier pushes create distinct refs; reruns move neither."""
+        old_tags = tagger.source_tags(CONFIG, self.before, 1)
+        tagger.publish_tags(self.tags, self.after, "test-token")
+        tagger.publish_tags(old_tags, self.before, "test-token")
+        tagger.publish_tags(self.tags, self.after, "test-token")
+        tagger.publish_tags(old_tags, self.before, "test-token")
+        actual = {ref: sha for sha, ref in (
+            line.split() for line in self.git("ls-remote", "--tags", str(self.remote)).splitlines()
+        )}
+        expected = {f"refs/tags/{tag}": self.before for tag in old_tags}
+        expected.update({f"refs/tags/{tag}": self.after for tag in self.tags})
+        self.assertEqual(actual, expected)
+        self.assertEqual(sum(args[:2] == ["git", "push"] for args, _ in self.calls), 2)
 
     def test_conflict_stops_all_publication(self):
         """Check all refs before creating any missing tag."""
@@ -303,7 +334,7 @@ class PublicationTests(unittest.TestCase):
             tagger.publish_tags(self.tags, self.after, "test-token")
 
     def test_empty_plan_needs_no_token_or_git(self):
-        """Code-only changes are a no-op even without write credentials."""
+        """An explicitly empty publication batch does not need credentials."""
         tagger.publish_tags([], self.after, None)
         self.assertEqual(self.calls, [])
 
