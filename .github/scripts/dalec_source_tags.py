@@ -1,11 +1,11 @@
-"""Create four immutable Dalec source tags for every main-branch push.
+"""Create four immutable Dalec source tags for every new main-line commit.
 
 Run only in the push workflow, with its exact commit checked out. Branch rules
 provide PR approval; this script does not approve releases or publish images.
 Tags include the driver's version, main's first-parent commit count and the
 full source SHA. The count orders source commits; it is NOT the image revision.
-The Dalec consumer must accept this format and select the newest main tag per
-driver version. That companion change is pending, not yet in ADO PR 18281304.
+The Dalec consumer must accept this format and process every commit in order,
+not select only the newest tag. That change is not yet in ADO PR 18281304.
 VERSION remains the driver version; Dalec owns numeric image REVISION.
 """
 
@@ -81,11 +81,49 @@ def push_commits(event, environ):
     return before, after
 
 
-def publish_tags(tags, commit, token):
-    """Create all missing tags atomically on origin, without replacing any tag.
+def plan_push_tags(before, after):
+    """Return an ordered tag-to-SHA map for every new first-parent main commit.
 
-    Origin must be this repository's HTTPS URL. A tag already at commit is a
-    successful no-op, including annotated tags. A conflicting tag is an error.
+    before and after must be validated push SHAs. HEAD must equal after, with
+    complete history and before on its first-parent chain. Read each commit's
+    own config and validate the whole push before returning any tags to publish.
+    Side-branch commits enter a release through their main-line merge commit.
+    """
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    if head != after:
+        raise ValueError("Checkout HEAD does not match the push commit")
+    shallow = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    if shallow != "false":
+        raise ValueError("Complete Git history is required to order source tags")
+    history = subprocess.run(
+        ["git", "rev-list", "--first-parent", "--reverse", after],
+        check=True, capture_output=True, text=True,
+    ).stdout.splitlines()
+    if before not in history:
+        raise ValueError("Push before commit is not on the main first-parent history")
+    start = history.index(before) + 1
+    planned = {}
+    # The full first-parent position is stable on reruns. Processing the whole
+    # range preserves intermediate commits even when versions change and revert.
+    for sequence, commit in enumerate(history[start:], start + 1):
+        config = subprocess.run(
+            ["git", "show", f"{commit}:driver_config.yml"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        planned.update(dict.fromkeys(source_tags(config, commit, sequence), commit))
+    return planned
+
+
+def publish_tags(tags, token):
+    """Publish a tag-to-SHA map atomically, without replacing existing tags.
+
+    Origin must be this repository's HTTPS URL. Each tag already at its expected
+    commit is a no-op, including annotated tags. Any conflict fails the batch.
     The token is passed to Git through its environment, never its arguments.
     """
     if not tags:
@@ -107,7 +145,7 @@ def publish_tags(tags, commit, token):
         "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
         "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {authorization}",
     }
-    refs = [f"refs/tags/{tag}" for tag in tags]
+    refs = {f"refs/tags/{tag}": commit for tag, commit in tags.items()}
 
     def missing_refs():
         """Return absent refs; fail if any existing tag points elsewhere."""
@@ -117,7 +155,7 @@ def publish_tags(tags, commit, token):
         ).stdout
         existing = {ref: sha for sha, ref in (line.split() for line in output.splitlines())}
         missing = []
-        for ref in refs:
+        for ref, commit in refs.items():
             target = existing.get(ref + "^{}", existing.get(ref))
             if target is None:
                 missing.append(ref)
@@ -129,7 +167,7 @@ def publish_tags(tags, commit, token):
     if missing:
         try:
             result = subprocess.run(
-                ["git", "push", "--atomic", remote, *(f"{commit}:{ref}" for ref in missing)],
+                ["git", "push", "--atomic", remote, *(f"{refs[ref]}:{ref}" for ref in missing)],
                 capture_output=True, text=True, env=git_env, timeout=60,
             )
             push_status = f"git exit {result.returncode}"
@@ -142,7 +180,7 @@ def publish_tags(tags, commit, token):
                 f"Source tag publication incomplete ({push_status}); "
                 "check GitHub contents:write permission, tag rules, and connectivity"
             )
-    for tag in tags:
+    for tag, commit in tags.items():
         print(f"{tag} -> {commit} (verified)")
 
 
@@ -150,26 +188,7 @@ def main():
     """Publish tags for this workflow push; fail if local history is incomplete."""
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     before, after = push_commits(event, os.environ)
-    head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], check=True, capture_output=True, text=True,
-    ).stdout.strip()
-    if head != after:
-        raise ValueError("Checkout HEAD does not match the push commit")
-    subprocess.run(
-        ["git", "merge-base", "--is-ancestor", before, after],
-        check=True, capture_output=True, text=True,
-    )
-    # This remains stable on reruns and ordered even if workflow runs finish
-    # out of order. Merged side-branch commits do not inflate the sequence.
-    sequence = int(subprocess.run(
-        ["git", "rev-list", "--first-parent", "--count", after],
-        check=True, capture_output=True, text=True,
-    ).stdout.strip())
-    config = subprocess.run(
-        ["git", "show", f"{after}:driver_config.yml"],
-        check=True, capture_output=True, text=True,
-    ).stdout
-    publish_tags(source_tags(config, after, sequence), after, os.environ.get("GITHUB_TOKEN"))
+    publish_tags(plan_push_tags(before, after), os.environ.get("GITHUB_TOKEN"))
 
 
 if __name__ == "__main__":

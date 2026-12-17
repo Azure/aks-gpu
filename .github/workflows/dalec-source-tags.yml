@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-    # Do not cancel earlier pushes: every main push needs its own source tags.
+    # Do not cancel earlier pushes: every new main-line commit needs source tags.
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
       - name: Install tag dependencies
         run: python3 -m pip install -r grid_requirements.txt
-      - name: Create immutable Dalec source tags
+      - name: Tag every new main-line commit for Dalec
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/dalec_source_tags.py
