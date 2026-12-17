@@ -7,6 +7,15 @@ cuda_lts:
   # renovate: datasource=custom.nvidia-driver depName=nvidia-cuda-lts-driver versioning=loose
   version: "580.196.11"
 
+cuda_lts_r620:
+  # NVIDIA R620 Long Term Support Branch (LTSB), supported through Sep 2029 (CUDA 13).
+  # Required for Vera Rubin (VR NVL72, Standard_ND168isr_VR_NVL72_v7): R580 predates
+  # Rubin and cannot drive these GPUs. Kept as a separate flavor so Grace-Blackwell stays
+  # on the R580 cuda_lts image above while VR gets R620 -- the same pattern as grid/grid_v20.
+  # arm64-only: built in the cuda-arm64 CI job (VR is arm64). The multi-arch cuda job is not
+  # used for R620 because NVIDIA has not published an x86_64 fabric-manager redist for it.
+  version: "620.70.10"
+
 grid:
   # vGPU 19.6 LTS for NVadsA10_v5; keep the R580 branch separate from GRID v20.
   version: "580.178.04"

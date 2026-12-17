@@ -2,6 +2,8 @@ registry := "docker.io/alexeldeib"
 
 default:
 
+# pushcudaltsr620 is arm64-only (Vera Rubin); run it on an arm64 host (x86 FM is not
+# published for R620, so an amd64 build fails). Not part of the amd64-capable pushallcuda.
 pushallcuda: (pushcuda) (pushcudalts)
 
 pushallgrid: (pushgrid) (pushgridv20)
@@ -11,6 +13,9 @@ pushcuda: (buildcuda)
 
 pushcudalts: (buildcudalts)
 	docker push {{ registry }}/aks-gpu:$(yq e '.cuda_lts.version' driver_config.yml)-cuda-lts
+
+pushcudaltsr620: (buildcudaltsr620)
+	docker push {{ registry }}/aks-gpu:$(yq e '.cuda_lts_r620.version' driver_config.yml)-cuda-lts-r620
 
 pushgrid: (buildgrid)
 	docker push {{ registry }}/aks-gpu:$(yq e '.grid.version' driver_config.yml)-grid
@@ -43,3 +48,6 @@ buildcuda:
 
 buildcudalts:
 	docker build --build-arg DRIVER_KIND=cuda --build-arg DRIVER_VERSION=$(yq e '.cuda_lts.version' driver_config.yml) -f Dockerfile -t {{ registry }}/aks-gpu:$(yq e '.cuda_lts.version' driver_config.yml)-cuda-lts .
+
+buildcudaltsr620:
+	docker build --build-arg DRIVER_KIND=cuda --build-arg DRIVER_VERSION=$(yq e '.cuda_lts_r620.version' driver_config.yml) -f Dockerfile -t {{ registry }}/aks-gpu:$(yq e '.cuda_lts_r620.version' driver_config.yml)-cuda-lts-r620 .
