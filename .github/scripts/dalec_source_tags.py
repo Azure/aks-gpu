@@ -2,10 +2,10 @@
 
 Run only in the push workflow, with its exact commit checked out. Branch rules
 provide PR approval; this script does not approve releases or publish images.
-Tags include the driver's version, main's first-parent commit count and the
-full source SHA. The count orders source commits; it is NOT the image revision.
-The Dalec consumer must accept this format and process every commit in order,
-not select only the newest tag. That change is not yet in ADO PR 18281304.
+Tags use <profile>/v<driver-version>-g<full-source-sha>, without a sequence.
+Commit order comes from Git's first-parent history, not from tag names.
+Tag creation does not implement ordered Dalec release processing or guarantee
+an image for each commit; those responsibilities remain with the consumer.
 VERSION remains the driver version; Dalec owns numeric image REVISION.
 """
 
@@ -30,17 +30,15 @@ PROFILES = {
 }
 
 
-def source_tags(config_yaml, commit, main_sequence):
+def source_tags(config_yaml, commit):
     """Return all four profile tags for a main commit, even with no version bump.
 
     config_yaml is committed driver_config.yml text; commit is its full SHA.
-    main_sequence is its positive first-parent commit count, not a workflow run
-    number or image revision. Reject invalid inputs; preserve version spelling.
+    Tags contain the exact driver version and full SHA, not an image revision
+    or sequence number. Reject invalid inputs; preserve version spelling.
     """
     if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit) or commit == "0" * 40:
         raise ValueError("Source commit must be a full nonzero Git SHA")
-    if type(main_sequence) is not int or not 0 < main_sequence < 2**63:
-        raise ValueError("Main sequence must be a positive 63-bit commit count")
     config = YAML(typ="safe").load(config_yaml)
     if not isinstance(config, dict):
         raise ValueError("Driver config must be a mapping")
@@ -50,7 +48,7 @@ def source_tags(config_yaml, commit, main_sequence):
         version = profile.get("version") if isinstance(profile, dict) else None
         if not isinstance(version, str) or not re.fullmatch(pattern, version):
             raise ValueError(f"Invalid {key}.version (expected {pattern})")
-        tags.append(f"{prefix}/v{version}-main.{main_sequence}.g{commit}")
+        tags.append(f"{prefix}/v{version}-g{commit}")
     return tags
 
 
@@ -108,14 +106,14 @@ def plan_push_tags(before, after):
         raise ValueError("Push before commit is not on the main first-parent history")
     start = history.index(before) + 1
     planned = {}
-    # The full first-parent position is stable on reruns. Processing the whole
-    # range preserves intermediate commits even when versions change and revert.
-    for sequence, commit in enumerate(history[start:], start + 1):
+    # Processing the whole range preserves intermediate commits even when
+    # versions change and revert. Names use the SHA, independent of this range.
+    for commit in history[start:]:
         config = subprocess.run(
             ["git", "show", f"{commit}:driver_config.yml"],
             check=True, capture_output=True, text=True,
         ).stdout
-        planned.update(dict.fromkeys(source_tags(config, commit, sequence), commit))
+        planned.update(dict.fromkeys(source_tags(config, commit), commit))
     return planned
 
 

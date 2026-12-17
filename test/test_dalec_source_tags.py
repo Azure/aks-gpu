@@ -43,8 +43,8 @@ class TagPlanTests(unittest.TestCase):
 
     def test_profile_tag_names_preserve_zeroes(self):
         """Each main commit gets all four profiles with exact driver versions."""
-        self.assertEqual(tagger.source_tags(CONFIG, AFTER, 167), [
-            f"{base}-main.167.g{AFTER}" for base in (
+        self.assertEqual(tagger.source_tags(CONFIG, AFTER), [
+            f"{base}-g{AFTER}" for base in (
                 "cuda/v595.71.05", "cuda-lts/v580.196.11",
                 "grid/v580.178.04", "grid-v20/v595.91.07",
             )
@@ -53,10 +53,10 @@ class TagPlanTests(unittest.TestCase):
     def test_multiple_versions(self):
         """Updated versions come from the new config; all profiles get tags."""
         after = CONFIG.replace("580.196.11", "580.196.12").replace("580.178.04", "580.178.05")
-        tags = tagger.source_tags(after, AFTER, 167)
+        tags = tagger.source_tags(after, AFTER)
         self.assertEqual(len(tags), 4)
-        self.assertIn(f"cuda-lts/v580.196.12-main.167.g{AFTER}", tags)
-        self.assertIn(f"grid/v580.178.05-main.167.g{AFTER}", tags)
+        self.assertIn(f"cuda-lts/v580.196.12-g{AFTER}", tags)
+        self.assertIn(f"grid/v580.178.05-g{AFTER}", tags)
 
     def test_no_version_change(self):
         """Code-only, comment, URL and AMD-only pushes still tag every profile."""
@@ -67,25 +67,32 @@ class TagPlanTests(unittest.TestCase):
             CONFIG.replace("31.70", "32.00"),
         ):
             with self.subTest(after=after):
-                tags = tagger.source_tags(after, AFTER, 168)
+                tags = tagger.source_tags(after, AFTER)
                 self.assertEqual(len(tags), 4)
-                self.assertTrue(all(tag.endswith(f"-main.168.g{AFTER}") for tag in tags))
+                self.assertTrue(all(tag.endswith(f"-g{AFTER}") for tag in tags))
 
     def test_same_version_at_new_commit_gets_new_tags(self):
         """Main commit identity, not a version change, determines new tags."""
-        old = tagger.source_tags(CONFIG, BEFORE, 167)
-        new = tagger.source_tags(CONFIG, AFTER, 168)
+        old = tagger.source_tags(CONFIG, BEFORE)
+        new = tagger.source_tags(CONFIG, AFTER)
         self.assertTrue(set(old).isdisjoint(new))
-        self.assertEqual(new, tagger.source_tags(CONFIG, AFTER, 168))
+        self.assertEqual(new, tagger.source_tags(CONFIG, AFTER))
+
+    def test_full_sha_distinguishes_commits_with_the_same_short_prefix(self):
+        """Do not collapse separate commits into an abbreviated source identity."""
+        first = "a" * 12 + "1" * 28
+        second = "a" * 12 + "2" * 28
+        first_tags = tagger.source_tags(CONFIG, first)
+        second_tags = tagger.source_tags(CONFIG, second)
+        self.assertTrue(set(first_tags).isdisjoint(second_tags))
+        self.assertTrue(all(tag.endswith("-g" + first) for tag in first_tags))
+        self.assertTrue(all(tag.endswith("-g" + second) for tag in second_tags))
 
     def test_invalid_source_identity(self):
-        """Reject ambiguous ordering and invalid commit IDs before publishing."""
-        for sha in (None, "", "a" * 7, "0" * 40, "A" * 40):
+        """Reject incomplete, zero, uppercase or non-hex commit IDs before publishing."""
+        for sha in (None, "", "a" * 7, "a" * 39, "a" * 41, "0" * 40, "A" * 40, "z" * 40):
             with self.subTest(sha=sha), self.assertRaises(ValueError):
-                tagger.source_tags(CONFIG, sha, 167)
-        for sequence in (None, 0, -1, "167", True, 1.5, 2**63):
-            with self.subTest(sequence=sequence), self.assertRaises(ValueError):
-                tagger.source_tags(CONFIG, AFTER, sequence)
+                tagger.source_tags(CONFIG, sha)
 
     def test_invalid_configs(self):
         """The committed config must contain valid strings for all profiles."""
@@ -102,7 +109,7 @@ class TagPlanTests(unittest.TestCase):
         for bad in invalid:
             with self.subTest(bad=bad):
                 with self.assertRaises((ValueError, YAMLError)):
-                    tagger.source_tags(bad, AFTER, 167)
+                    tagger.source_tags(bad, AFTER)
 
 
 class PushContextTests(unittest.TestCase):
@@ -167,8 +174,8 @@ class PushContextTests(unittest.TestCase):
             ["git", "show", f"{middle}:driver_config.yml"],
             ["git", "show", f"{AFTER}:driver_config.yml"],
         ])
-        expected = dict.fromkeys(tagger.source_tags(CONFIG, middle, 2), middle)
-        expected.update(dict.fromkeys(tagger.source_tags(changed, AFTER, 3), AFTER))
+        expected = dict.fromkeys(tagger.source_tags(CONFIG, middle), middle)
+        expected.update(dict.fromkeys(tagger.source_tags(changed, AFTER), AFTER))
         publish.assert_called_once_with(expected, "test-token")
         self.assertEqual(list(publish.call_args.args[0].values()), [middle] * 4 + [AFTER] * 4)
 
@@ -238,7 +245,7 @@ class PublicationTests(unittest.TestCase):
         self.git("commit", "--quiet", "--allow-empty", "-m", "after")
         self.after = self.git("rev-parse", "HEAD")
         self.git("push", "--quiet", str(self.remote), "HEAD:refs/heads/main")
-        self.tags = tagger.source_tags(CONFIG, self.after, 2)
+        self.tags = tagger.source_tags(CONFIG, self.after)
         self.targets = dict.fromkeys(self.tags, self.after)
         self.race = None
         self.lose_push_response = False
@@ -272,7 +279,7 @@ class PublicationTests(unittest.TestCase):
         return result
 
     def test_multi_commit_push_preserves_toolkit_and_driver_changes(self):
-        """Each commit gets four tags with its own config and stable sequence."""
+        """Each commit gets four SHA-based tags from its own config, oldest first."""
         (self.repo / "install.sh").write_text("NVIDIA_CONTAINER_TOOLKIT_VER=1.20.2\n")
         self.git("add", "install.sh")
         self.git("commit", "--quiet", "-m", "toolkit update without driver change")
@@ -285,8 +292,8 @@ class PublicationTests(unittest.TestCase):
 
         planned = tagger.plan_push_tags(self.before, driver_commit)
         expected = dict(self.targets)
-        expected.update(dict.fromkeys(tagger.source_tags(CONFIG, toolkit_commit, 3), toolkit_commit))
-        expected.update(dict.fromkeys(tagger.source_tags(upgraded, driver_commit, 4), driver_commit))
+        expected.update(dict.fromkeys(tagger.source_tags(CONFIG, toolkit_commit), toolkit_commit))
+        expected.update(dict.fromkeys(tagger.source_tags(upgraded, driver_commit), driver_commit))
         self.assertEqual(planned, expected)
         self.assertEqual(list(planned.values()), [self.after] * 4 + [toolkit_commit] * 4 + [driver_commit] * 4)
         tagger.publish_tags(planned, "test-token")
@@ -308,8 +315,8 @@ class PublicationTests(unittest.TestCase):
         tip = self.git("rev-parse", "HEAD")
         planned = tagger.plan_push_tags(self.after, tip)
         self.assertEqual(len(planned), 8)
-        self.assertEqual(planned[f"cuda/v595.71.06-main.3.g{middle}"], middle)
-        self.assertEqual(planned[f"cuda/v595.71.05-main.4.g{tip}"], tip)
+        self.assertEqual(planned[f"cuda/v595.71.06-g{middle}"], middle)
+        self.assertEqual(planned[f"cuda/v595.71.05-g{tip}"], tip)
 
     def test_merge_tags_main_snapshot_not_unmerged_side_branch_commits(self):
         """A merge contributes one main-line release with its approved config."""
@@ -324,7 +331,7 @@ class PublicationTests(unittest.TestCase):
         self.git("merge", "--quiet", "--no-ff", "topic", "-m", "approved merge")
         merged = self.git("rev-parse", "HEAD")
         self.assertEqual(tagger.plan_push_tags(self.after, merged),
-                         dict.fromkeys(tagger.source_tags(upgraded, merged, 3), merged))
+                         dict.fromkeys(tagger.source_tags(upgraded, merged), merged))
         with self.assertRaisesRegex(ValueError, "first-parent history"):
             tagger.plan_push_tags(side, merged)
 
@@ -377,7 +384,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_same_version_pushes_keep_both_commits_when_runs_finish_out_of_order(self):
         """Later and earlier pushes create distinct refs; reruns move neither."""
-        old_tags = tagger.source_tags(CONFIG, self.before, 1)
+        old_tags = tagger.source_tags(CONFIG, self.before)
         old_targets = dict.fromkeys(old_tags, self.before)
         tagger.publish_tags(self.targets, "test-token")
         tagger.publish_tags(old_targets, "test-token")
