@@ -1,4 +1,4 @@
-"""Create four immutable Dalec source tags for every new main-line commit.
+"""Create five immutable Dalec source tags for every new main-line commit.
 
 Run only in the push workflow, with its exact commit checked out. Branch rules
 provide PR approval; this script does not approve releases or publish images.
@@ -25,13 +25,14 @@ REPOSITORY = "Azure/aks-gpu"
 PROFILES = {
     "cuda": ("cuda", r"[0-9]+\.[0-9]+\.[0-9]+"),
     "cuda_lts": ("cuda-lts", r"580\.[0-9]+\.[0-9]+"),
+    "cuda_lts_r620": ("cuda-lts-r620", r"620\.[0-9]+\.[0-9]+"),
     "grid": ("grid", r"[0-9]+\.[0-9]+\.[0-9]+"),
     "grid_v20": ("grid-v20", r"[0-9]+\.[0-9]+\.[0-9]+"),
 }
 
 
 def source_tags(config_yaml, commit):
-    """Return all four profile tags for a main commit, even with no version bump.
+    """Return all five profile tags for a main commit, even with no version bump.
 
     config_yaml is committed driver_config.yml text; commit is its full SHA.
     Tags contain the exact driver version and full SHA, not an image revision

@@ -44,6 +44,37 @@ This is not a guarantee for every application: the separate MIG/vGPU identifier
 bug in that issue requires a newer Kit version, even with a supported driver.
 The exact application workload still needs validation on its target SKU.
 
+## Managed Dalec source tags
+
+The `Dalec source tags` workflow tests pull requests. On a push to `main`, it
+creates source tags for each new main-line commit and all five NVIDIA profiles:
+
+| Config profile | Source-tag prefix |
+| --- | --- |
+| `cuda` | `cuda/v` |
+| `cuda_lts` (R580) | `cuda-lts/v` |
+| `cuda_lts_r620` (R620, ARM64 only) | `cuda-lts-r620/v` |
+| `grid` | `grid/v` |
+| `grid_v20` | `grid-v20/v` |
+
+Each tag uses the exact driver version from that commit's `driver_config.yml`
+and the full 40-character commit SHA. For example:
+
+```text
+cuda-lts-r620/v620.70.10-g<full-commit-sha>
+```
+
+Toolkit, script, and other changes get new source tags even when the driver
+version stays the same. An R620 driver update changes only R620's version;
+the other profiles keep their versions and get the new source SHA. A retry
+reuses existing tags at the same commit and never moves a conflicting tag.
+The R580 and R620 version checks keep their release lines separate.
+
+Pull requests do not create tags. Tag creation does not build or publish a
+managed image, or guarantee an image for every commit. Dalec controls release
+selection, checks, and the numeric image `REVISION`; `VERSION` remains the
+driver version. The image-tag format stays `v<driver-version>-<revision>`.
+
 ## Build
 ```
 docker build -f Dockerfile  --build-arg DRIVER_VERSION=??? -t docker.io/alexeldeib/aks-gpu:latest .

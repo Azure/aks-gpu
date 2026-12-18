@@ -28,6 +28,8 @@ CONFIG = '''cuda:
   version: "595.71.05"
 cuda_lts:
   version: "580.196.11"
+cuda_lts_r620:
+  version: "620.70.10"
 grid:
   version: "580.178.04"
   url: "https://example.test/grid.run"
@@ -39,13 +41,14 @@ amd:
 
 
 class TagPlanTests(unittest.TestCase):
-    """Check the mapping shared with the four Dalec onboarding components."""
+    """Check the mapping shared with the five Dalec onboarding components."""
 
     def test_profile_tag_names_preserve_zeroes(self):
-        """Each main commit gets all four profiles with exact driver versions."""
+        """Each main commit gets all five profiles with exact driver versions."""
         self.assertEqual(tagger.source_tags(CONFIG, AFTER), [
             f"{base}-g{AFTER}" for base in (
                 "cuda/v595.71.05", "cuda-lts/v580.196.11",
+                "cuda-lts-r620/v620.70.10",
                 "grid/v580.178.04", "grid-v20/v595.91.07",
             )
         ])
@@ -54,9 +57,41 @@ class TagPlanTests(unittest.TestCase):
         """Updated versions come from the new config; all profiles get tags."""
         after = CONFIG.replace("580.196.11", "580.196.12").replace("580.178.04", "580.178.05")
         tags = tagger.source_tags(after, AFTER)
-        self.assertEqual(len(tags), 4)
+        self.assertEqual(len(tags), 5)
         self.assertIn(f"cuda-lts/v580.196.12-g{AFTER}", tags)
         self.assertIn(f"grid/v580.178.05-g{AFTER}", tags)
+
+    def test_checked_in_config_tags_all_five_profiles(self):
+        """The actual source config must include the separate R620 release line."""
+        config_text = (ROOT / "driver_config.yml").read_text()
+        config = YAML(typ="safe").load(config_text)
+        tags = tagger.source_tags(config_text, AFTER)
+        self.assertEqual({tag.split("/", 1)[0] for tag in tags}, {
+            "cuda", "cuda-lts", "cuda-lts-r620", "grid", "grid-v20",
+        })
+        self.assertIn(f"cuda-lts-r620/v{config['cuda_lts_r620']['version']}-g{AFTER}", tags)
+
+    def test_r620_update_keeps_the_other_driver_versions(self):
+        """An R620 upgrade must not change R580 or the other profile versions."""
+        updated = CONFIG.replace("620.70.10", "620.70.11")
+        tags = tagger.source_tags(updated, AFTER)
+        self.assertIn(f"cuda-lts-r620/v620.70.11-g{AFTER}", tags)
+        self.assertEqual(tags, [
+            tag.replace("cuda-lts-r620/v620.70.10", "cuda-lts-r620/v620.70.11")
+            for tag in tagger.source_tags(CONFIG, AFTER)
+        ])
+
+    def test_invalid_r620_configs(self):
+        """R620 is required, stays on branch 620 and uses an exact driver version."""
+        invalid = [CONFIG.replace("cuda_lts_r620:", "missing:")]
+        invalid.extend(CONFIG.replace('"620.70.10"', json.dumps(version)) for version in (
+            None, 620, "", "580.196.11", "619.70.10", "621.70.10", "620.70",
+            "620.70.10.0", "v620.70.10", "620.70.10-1", "620.70.10-20261217",
+            f"620.70.10-g{AFTER}", "620.70.10\n",
+        ))
+        for bad in invalid:
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "cuda_lts_r620.version"):
+                tagger.source_tags(bad, AFTER)
 
     def test_no_version_change(self):
         """Code-only, comment, URL and AMD-only pushes still tag every profile."""
@@ -68,7 +103,7 @@ class TagPlanTests(unittest.TestCase):
         ):
             with self.subTest(after=after):
                 tags = tagger.source_tags(after, AFTER)
-                self.assertEqual(len(tags), 4)
+                self.assertEqual(len(tags), 5)
                 self.assertTrue(all(tag.endswith(f"-g{AFTER}") for tag in tags))
 
     def test_same_version_at_new_commit_gets_new_tags(self):
@@ -177,7 +212,7 @@ class PushContextTests(unittest.TestCase):
         expected = dict.fromkeys(tagger.source_tags(CONFIG, middle), middle)
         expected.update(dict.fromkeys(tagger.source_tags(changed, AFTER), AFTER))
         publish.assert_called_once_with(expected, "test-token")
-        self.assertEqual(list(publish.call_args.args[0].values()), [middle] * 4 + [AFTER] * 4)
+        self.assertEqual(list(publish.call_args.args[0].values()), [middle] * 5 + [AFTER] * 5)
 
     def test_wrong_checkout_or_missing_history_never_publishes(self):
         """Stop before writing if checkout or ancestry validation fails."""
@@ -203,18 +238,20 @@ class PushContextTests(unittest.TestCase):
     def test_invalid_intermediate_config_stops_whole_push(self):
         """Validate every config before publishing any commit in the range."""
         middle = "3" * 40
-        outputs = [AFTER, "false", f"{BEFORE}\n{middle}\n{AFTER}\n", "[]", CONFIG]
-        with (
-            patch.dict(os.environ, self.environ),
-            patch.object(Path, "read_text", return_value=json.dumps(self.event)),
-            patch.object(tagger.subprocess, "run", side_effect=[
-                subprocess.CompletedProcess([], 0, stdout=value) for value in outputs
-            ]),
-            patch.object(tagger, "publish_tags") as publish,
-            self.assertRaises(ValueError),
-        ):
-            tagger.main()
-        publish.assert_not_called()
+        for bad in ("[]", CONFIG.replace("620.70.10", "621.70.10")):
+            outputs = [AFTER, "false", f"{BEFORE}\n{middle}\n{AFTER}\n", bad, CONFIG]
+            with (
+                self.subTest(config=bad),
+                patch.dict(os.environ, self.environ),
+                patch.object(Path, "read_text", return_value=json.dumps(self.event)),
+                patch.object(tagger.subprocess, "run", side_effect=[
+                    subprocess.CompletedProcess([], 0, stdout=value) for value in outputs
+                ]),
+                patch.object(tagger, "publish_tags") as publish,
+                self.assertRaises(ValueError),
+            ):
+                tagger.main()
+            publish.assert_not_called()
 
 
 class PublicationTests(unittest.TestCase):
@@ -279,7 +316,7 @@ class PublicationTests(unittest.TestCase):
         return result
 
     def test_multi_commit_push_preserves_toolkit_and_driver_changes(self):
-        """Each commit gets four SHA-based tags from its own config, oldest first."""
+        """Each commit gets five SHA-based tags from its own config, oldest first."""
         (self.repo / "install.sh").write_text("NVIDIA_CONTAINER_TOOLKIT_VER=1.20.2\n")
         self.git("add", "install.sh")
         self.git("commit", "--quiet", "-m", "toolkit update without driver change")
@@ -289,15 +326,23 @@ class PublicationTests(unittest.TestCase):
         self.git("add", "driver_config.yml")
         self.git("commit", "--quiet", "-m", "CUDA driver update")
         driver_commit = self.git("rev-parse", "HEAD")
+        r620_upgraded = upgraded.replace("620.70.10", "620.70.11")
+        (self.repo / "driver_config.yml").write_text(r620_upgraded)
+        self.git("commit", "--quiet", "-am", "R620 driver update")
+        r620_commit = self.git("rev-parse", "HEAD")
 
-        planned = tagger.plan_push_tags(self.before, driver_commit)
+        planned = tagger.plan_push_tags(self.before, r620_commit)
         expected = dict(self.targets)
         expected.update(dict.fromkeys(tagger.source_tags(CONFIG, toolkit_commit), toolkit_commit))
         expected.update(dict.fromkeys(tagger.source_tags(upgraded, driver_commit), driver_commit))
+        expected.update(dict.fromkeys(tagger.source_tags(r620_upgraded, r620_commit), r620_commit))
         self.assertEqual(planned, expected)
-        self.assertEqual(list(planned.values()), [self.after] * 4 + [toolkit_commit] * 4 + [driver_commit] * 4)
+        self.assertEqual(list(planned.values()),
+                         [self.after] * 5 + [toolkit_commit] * 5 + [driver_commit] * 5 + [r620_commit] * 5)
+        self.assertEqual(planned[f"cuda-lts-r620/v620.70.10-g{toolkit_commit}"], toolkit_commit)
+        self.assertEqual(planned[f"cuda-lts-r620/v620.70.11-g{r620_commit}"], r620_commit)
         tagger.publish_tags(planned, "test-token")
-        tagger.publish_tags(tagger.plan_push_tags(self.before, driver_commit), "test-token")
+        tagger.publish_tags(tagger.plan_push_tags(self.before, r620_commit), "test-token")
         actual = {ref.removeprefix("refs/tags/"): sha for sha, ref in (
             line.split() for line in self.git("ls-remote", "--tags", str(self.remote)).splitlines()
         )}
@@ -314,7 +359,7 @@ class PublicationTests(unittest.TestCase):
         self.git("commit", "--quiet", "-am", "revert driver update")
         tip = self.git("rev-parse", "HEAD")
         planned = tagger.plan_push_tags(self.after, tip)
-        self.assertEqual(len(planned), 8)
+        self.assertEqual(len(planned), 10)
         self.assertEqual(planned[f"cuda/v595.71.06-g{middle}"], middle)
         self.assertEqual(planned[f"cuda/v595.71.05-g{tip}"], tip)
 
@@ -358,7 +403,7 @@ class PublicationTests(unittest.TestCase):
                          f"{self.before}\trefs/tags/{conflict}")
 
     def test_atomic_publication_and_rerun(self):
-        """Create all four tags, then rerun without another write."""
+        """Create all five tags, then rerun without another write."""
         tagger.publish_tags(self.targets, "test-token")
         tagger.publish_tags(self.targets, "test-token")
         pushes = [args for args, _ in self.calls if args[:2] == ["git", "push"]]
@@ -381,6 +426,31 @@ class PublicationTests(unittest.TestCase):
         self.git("push", "--quiet", str(self.remote), f"refs/tags/{tag}")
         tagger.publish_tags({tag: self.after}, "test-token")
         self.assertFalse(any(args[:2] == ["git", "push"] for args, _ in self.calls))
+
+    def test_existing_r620_tag_is_reused(self):
+        """Keep a manual R620 tag and create only the four missing profile tags."""
+        tag = f"cuda-lts-r620/v620.70.10-g{self.after}"
+        self.git("push", "--quiet", str(self.remote), f"{self.after}:refs/tags/{tag}")
+        tagger.publish_tags(self.targets, "test-token")
+        pushes = [args for args, _ in self.calls if args[:2] == ["git", "push"]]
+        self.assertEqual(pushes, [[
+            "git", "push", "--atomic", REMOTE,
+            *(f"{self.after}:refs/tags/{name}" for name in self.tags if name != tag),
+        ]])
+        actual = {ref.removeprefix("refs/tags/"): sha for sha, ref in (
+            line.split() for line in self.git("ls-remote", "--tags", str(self.remote)).splitlines()
+        )}
+        self.assertEqual(actual, self.targets)
+
+    def test_r620_conflict_stops_all_publication(self):
+        """An R620 tag at the wrong commit blocks writes for every profile."""
+        tag = f"cuda-lts-r620/v620.70.10-g{self.after}"
+        self.git("push", "--quiet", str(self.remote), f"{self.before}:refs/tags/{tag}")
+        with self.assertRaisesRegex(ValueError, "refusing to move"):
+            tagger.publish_tags(self.targets, "test-token")
+        self.assertFalse(any(args[:2] == ["git", "push"] for args, _ in self.calls))
+        self.assertEqual(self.git("ls-remote", "--tags", str(self.remote)),
+                         f"{self.before}\trefs/tags/{tag}")
 
     def test_same_version_pushes_keep_both_commits_when_runs_finish_out_of_order(self):
         """Later and earlier pushes create distinct refs; reruns move neither."""
@@ -419,9 +489,9 @@ class PublicationTests(unittest.TestCase):
         self.git("commit", "--quiet", "--allow-empty", "-m", "next commit")
         tip = self.git("rev-parse", "HEAD")
         planned = tagger.plan_push_tags(self.before, tip)
-        self.assertEqual(len(planned), 8)
+        self.assertEqual(len(planned), 10)
         hook = self.remote / "hooks/update"
-        hook.write_text('#!/bin/sh\ncase "$1" in refs/tags/cuda-lts/*) exit 1 ;; esac\n')
+        hook.write_text('#!/bin/sh\ncase "$1" in refs/tags/cuda-lts-r620/*) exit 1 ;; esac\n')
         hook.chmod(0o755)
         with self.assertRaisesRegex(RuntimeError, "publication incomplete"):
             tagger.publish_tags(planned, "test-token")
